@@ -33,7 +33,7 @@ extern const lv_image_dsc_t ic_pause;
 extern const lv_image_dsc_t ic_prev;
 extern const lv_image_dsc_t ic_next;
 extern const lv_image_dsc_t ic_music;
-extern const lv_image_dsc_t ic_fish;
+extern const lv_image_dsc_t ic_whale;
 extern const lv_image_dsc_t ic_cpu;
 extern const lv_image_dsc_t ic_mem;
 extern const lv_image_dsc_t ic_gpu;

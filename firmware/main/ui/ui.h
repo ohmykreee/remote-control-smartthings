@@ -1,4 +1,4 @@
-/** UI framework: five swipeable pages, setup flow and update loop. */
+/** UI framework: five swipeable pages, pull-down shade and setup flow. */
 #pragma once
 
 #include <stdbool.h>
@@ -7,7 +7,7 @@
 
 typedef struct {
     void (*media_action)(const char *action);
-    /** Long press: open the Wi-Fi picker. */
+    /** Reopen the Wi-Fi picker ("换 Wi-Fi" in the shade, console command). */
     void (*open_setup)(void);
 } ui_actions_t;
 
@@ -18,13 +18,18 @@ void ui_show_main(void);
 
 /** Jump to a page without animation (console/debug helper). */
 void ui_select_page(int index);
+
+/**
+ * Rotate the panel and the touch mapping together, then repaint the whole
+ * screen (a partial repaint would keep the old orientation's residue).
+ */
+void ui_set_rotation(uint8_t rotation);
+
+/** Calibration: boxes A (top-left) and B (bottom-right) at a fixed rotation. */
+void ui_orient_test(int rotation);
+void ui_orient_exit(void);
 void ui_show_setup(void);
 bool ui_setup_visible(void);
-
-/** Address screen (QR + temporary access point), opened by a long press. */
-void ui_show_config(void);
-void ui_hide_config(void);
-bool ui_config_visible(void);
 
 /* ---- setup flow (ui/ui_setup.c) ---- */
 
@@ -34,15 +39,11 @@ lv_obj_t *ui_setup_init(void);
 /** The screen the current provisioning phase belongs on. */
 lv_obj_t *ui_setup_screen(void);
 
-/** The address screen itself, for the long-press overlay. */
-lv_obj_t *ui_setup_config_screen(void);
-
 /**
  * Refresh (and, when needed, switch) the setup UI.
  * @param setup_active   the provisioning screens own the display
- * @param config_active  the long-press address screen is on top
  */
-void ui_setup_poll(bool setup_active, bool config_active);
+void ui_setup_poll(bool setup_active);
 
 /** Host preview only: fill the passphrase field so the keyboard renders with text. */
 void ui_setup_preview_text(const char *text);

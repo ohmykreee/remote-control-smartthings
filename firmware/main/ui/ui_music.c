@@ -16,9 +16,13 @@ static lv_obj_t *s_times;
 static lv_obj_t *s_play_icon;
 static lv_obj_t *s_prev_icon;
 static lv_obj_t *s_next_icon;
-static ui_ring_gradient_t s_progress;
-static lv_color_t s_grad_from;
-static lv_color_t s_grad_to;
+static lv_obj_t *s_ring;
+static lv_color_t s_ring_colour;
+static int s_ring_span = -1;
+static bool s_playing_shown;
+static bool s_artist_dim;
+static int s_prev_opa = -1;
+static int s_next_opa = -1;
 
 static void button_clicked(lv_event_t *e)
 {
@@ -52,8 +56,11 @@ lv_obj_t *ui_music_create(lv_obj_t *parent)
 {
     s_page = ui_page_create(parent);
 
-    /* the progress ring is built on demand: its gradient is mixed from the
-     * live accent colours, which change when the console pushes a theme */
+    /* progress ring: one solid arc in the live accent colour, starting at
+     * 9 o'clock and running clockwise all the way round */
+    s_ring = ui_ring_arc_rot(s_page, UI_RING_RADIUS, UI_RING_WIDTH, ui_accent(), 255, 180);
+    ui_ring_arc_set(s_ring, 0, 0);
+    lv_obj_add_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
 
     /* Two lines at most: the label box is two lines tall and LVGL puts dots at
      * the end of whatever does not fit, so a long track name cannot push the
@@ -92,25 +99,47 @@ lv_obj_t *ui_music_create(lv_obj_t *parent)
     return s_page;
 }
 
+/** Dim an unavailable previous / next button without re-invalidating it every poll. */
+static void set_side_icons(int prev_opa, int next_opa)
+{
+    if (prev_opa != s_prev_opa) {
+        s_prev_opa = prev_opa;
+        lv_obj_set_style_image_opa(s_prev_icon, (lv_opa_t)prev_opa, 0);
+    }
+    if (next_opa != s_next_opa) {
+        s_next_opa = next_opa;
+        lv_obj_set_style_image_opa(s_next_icon, (lv_opa_t)next_opa, 0);
+    }
+}
+
 void ui_music_update(const app_state_t *st)
 {
     char buf[128];
     if (!st->media_available) {
-        lv_label_set_text(s_title, "暂无音乐");
-        lv_label_set_text(s_artist, "在电脑上开始播放");
-        lv_label_set_text(s_times, "");
-        lv_image_set_src(s_play_icon, &ic_play);
-        ui_ring_gradient_span(&s_progress, 0);
-        lv_obj_set_style_image_opa(s_prev_icon, 70, 0);
-        lv_obj_set_style_image_opa(s_next_icon, 70, 0);
-        lv_obj_set_style_text_color(s_artist, COL_TEXT_3, 0);
+        ui_label_set(s_title, "暂无音乐");
+        ui_label_set(s_artist, "在电脑上开始播放");
+        ui_label_set(s_times, "");
+        if (s_playing_shown) {
+            s_playing_shown = false;
+            lv_image_set_src(s_play_icon, &ic_play);
+        }
+        lv_obj_add_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
+        s_ring_span = -1;
+        set_side_icons(70, 70);
+        if (!s_artist_dim) {
+            s_artist_dim = true;
+            lv_obj_set_style_text_color(s_artist, COL_TEXT_3, 0);
+        }
         return;
     }
-    lv_obj_set_style_text_color(s_artist, COL_TEXT_2, 0);
+    if (s_artist_dim) {
+        s_artist_dim = false;
+        lv_obj_set_style_text_color(s_artist, COL_TEXT_2, 0);
+    }
 
-    lv_label_set_text(s_title, st->media_title[0] ? st->media_title : "暂无音乐");
+    ui_label_set(s_title, st->media_title[0] ? st->media_title : "暂无音乐");
     ui_ellipsize(buf, sizeof(buf), st->media_artist, F_CJK13, 190);
-    lv_label_set_text(s_artist, buf);
+    ui_label_set(s_artist, buf);
 
     int pos = st->pos_ms;
     if (st->playing && st->media_sampled_ms > 0) {
@@ -121,7 +150,7 @@ void ui_music_update(const app_state_t *st)
     ui_fmt_time(cur, sizeof(cur), pos);
     ui_fmt_time(total, sizeof(total), st->dur_ms);
     snprintf(buf, sizeof(buf), "%s / %s", cur, total);
-    lv_label_set_text(s_times, buf);
+    ui_label_set(s_times, buf);
 
     int span = 0;
     if (st->dur_ms > 0) span = (int)(360.0f * (float)pos / (float)st->dur_ms);
@@ -129,19 +158,26 @@ void ui_music_update(const app_state_t *st)
     if (span > 360) span = 360;
 
     /* The ring starts at 9 o'clock and runs clockwise the whole way round, so
-     * a finished track is a closed circle. */
-    const lv_color_t from = ui_accent();
-    const lv_color_t to = ui_accent2();
-    if (s_progress.count == 0 || !lv_color_eq(s_grad_from, from) || !lv_color_eq(s_grad_to, to)) {
-        for (int i = 0; i < s_progress.count; i++) lv_obj_delete(s_progress.arc[i]);
-        s_progress.count = 0;
-        ui_ring_gradient_create(&s_progress, s_page, 24, from, to, 180);
-        s_grad_from = from;
-        s_grad_to = to;
+     * a finished track is a closed circle. Only touch it when something moved:
+     * the page is polled four times a second. */
+    const lv_color_t accent = ui_accent();
+    if (!lv_color_eq(accent, s_ring_colour)) {
+        s_ring_colour = accent;
+        lv_obj_set_style_arc_color(s_ring, accent, LV_PART_INDICATOR);
     }
-    ui_ring_gradient_span(&s_progress, span);
+    if (span != s_ring_span) {
+        s_ring_span = span;
+        if (span == 0) {
+            lv_obj_add_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
+            ui_ring_arc_set(s_ring, 0, span);
+        }
+    }
 
-    lv_image_set_src(s_play_icon, st->playing ? &ic_pause : &ic_play);
-    lv_obj_set_style_image_opa(s_prev_icon, st->can_prev ? 255 : 70, 0);
-    lv_obj_set_style_image_opa(s_next_icon, st->can_next ? 255 : 70, 0);
+    if (s_playing_shown != st->playing) {
+        s_playing_shown = st->playing;
+        lv_image_set_src(s_play_icon, st->playing ? &ic_pause : &ic_play);
+    }
+    set_side_icons(st->can_prev ? 255 : 70, st->can_next ? 255 : 70);
 }

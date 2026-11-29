@@ -16,11 +16,14 @@
 #include "driver/uart.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "imu.h"
 #include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 #include "ui.h"
+#include "ui_shade.h"
 #include "util.h"
 #include "wifi_manager.h"
 #include "provision.h"
@@ -86,6 +89,24 @@ static void cmd_shot(void)
     ESP_LOGI(TAG, "screenshot sent (%d bytes)", (int)bytes);
 }
 
+static void cmd_bench(void)
+{
+    /* One swipe frame invalidates the whole screen; time twenty of them. */
+    lv_display_t *disp = lv_display_get_default();
+    int64_t t0 = 0;
+    lv_lock();
+    for (int i = 0; i < 20; i++) {
+        lv_obj_invalidate(lv_screen_active());
+        if (i == 2) t0 = esp_timer_get_time();
+        lv_refr_now(disp);
+    }
+    const int64_t dt = esp_timer_get_time() - t0;
+    lv_unlock();
+    char buf[64];
+    snprintf(buf, sizeof(buf), "render: %.1f ms/frame (18 frames)\r\n", (double)dt / 18.0 / 1000.0);
+    uart_write_str(buf);
+}
+
 static void cmd_stat(void)
 {
     app_state_t st;
@@ -99,7 +120,8 @@ static void cmd_stat(void)
              "wx: ok=%d %.0fC code=%d aqi=%d\r\n"
              "media: ok=%d playing=%d pos=%d dur=%d %s - %s\r\n"
              "sess: total=%d run=%d pend=%d err=%d\r\n"
-             "perf: cpu=%.0f mem=%.0f gpu=%.0f vram=%.0f temp=%d\r\n",
+             "perf: cpu=%.0f mem=%.0f gpu=%.0f vram=%.0f temp=%d\r\n"
+             "heap: int=%u/%u psram=%u tasks=%u\r\n",
              st.wifi_connected, st.portal_active, st.ws_connected, st.ip, st.rssi, txp,
              wifi_manager_disconnect_reason(), st.host, st.port, st.tls,
              config_get()->tls_verify, (unsigned)st.frames, config_get()->wifi_ssid,
@@ -108,7 +130,11 @@ static void cmd_stat(void)
              st.media_available, st.playing, st.pos_ms, st.dur_ms, st.media_title, st.media_artist,
              st.session_count, st.session_running,
              st.session_pending, st.session_error, (double)st.cpu_usage, (double)st.mem_percent, (double)st.gpu_util,
-             (double)st.vram_percent, st.gpu_temp);
+             (double)st.vram_percent, st.gpu_temp,
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+             (unsigned)uxTaskGetNumberOfTasks());
     uart_write_str(buf);
 }
 
@@ -121,7 +147,7 @@ static void handle_line(char *line)
     ESP_LOGI(TAG, "$ %s", line);
 
     if (strcmp(line, "help") == 0) {
-        uart_write_str("commands: help shot stat prov pick N pw TEXT page N theme RRGGBB config setup scan rot N wifi SSID PASS host HOST [PORT] [TOKEN] [TLS] forget apinfo ap on|off reset reboot\r\n");
+        uart_write_str("commands: help shot bench imu orient N|off autorot on|off stat prov pick N pw TEXT page N theme RRGGBB config shade N|close bright N screen on|off setup scan rot N wifi SSID PASS host HOST [PORT] [TOKEN] [TLS] forget apinfo ap on|off reset reboot\r\n");
     } else if (strncmp(line, "page ", 5) == 0) {
         lv_lock();
         ui_select_page(atoi(line + 5));
@@ -228,6 +254,8 @@ static void handle_line(char *line)
         uart_write_str("scan done\r\n");
     } else if (strcmp(line, "shot") == 0) {
         cmd_shot();
+    } else if (strcmp(line, "bench") == 0) {
+        cmd_bench();
     } else if (strcmp(line, "stat") == 0) {
         cmd_stat();
     } else if (strcmp(line, "pause") == 0) {
@@ -239,11 +267,38 @@ static void handle_line(char *line)
         esp_wifi_connect();
         uart_write_str("station resumed\r\n");
     } else if (strcmp(line, "config") == 0) {
-        /* the address page the long press opens, for tests without a finger */
+        /* the QR panel of the pull-down shade, for tests without a finger */
         lv_lock();
-        ui_show_config();
+        ui_shade_show(1);
         lv_unlock();
         uart_write_str("config page\r\n");
+    } else if (strncmp(line, "shade", 5) == 0) {
+        const char *arg = line + 5;
+        while (*arg == ' ') arg++;
+        lv_lock();
+        /* `shade close` puts it away again, anything else picks a panel */
+        if (strcmp(arg, "close") == 0 || strcmp(arg, "off") == 0) ui_shade_close();
+        else ui_shade_show(atoi(arg));
+        lv_unlock();
+        uart_write_str("shade ok\r\n");
+    } else if (strncmp(line, "bright ", 7) == 0) {
+        int pct = atoi(line + 7);
+        if (pct < 5) pct = 5;
+        if (pct > 100) pct = 100;
+        config_mut()->brightness = (uint8_t)pct;
+        display_set_brightness((uint8_t)pct);
+        config_save();
+        uart_write_str("brightness set\r\n");
+    } else if (strcmp(line, "screen off") == 0) {
+        lv_lock();
+        ui_shade_sleep();
+        lv_unlock();
+        uart_write_str("screen off (touch to wake)\r\n");
+    } else if (strcmp(line, "screen on") == 0) {
+        lv_lock();
+        ui_shade_wake();
+        lv_unlock();
+        uart_write_str("screen on\r\n");
     } else if (strcmp(line, "setup") == 0 || strcmp(line, "portal") == 0) {
         if (s_portal_cb) s_portal_cb();
         uart_write_str("setup requested\r\n");
@@ -255,13 +310,46 @@ static void handle_line(char *line)
     } else if (strncmp(line, "rot ", 4) == 0) {
         const int r = atoi(line + 4);
         if (r >= 0 && r <= 3) {
-            display_set_rotation((uint8_t)r);
-            app_state_lock();
-            app_state_mut()->rotation = (uint8_t)r;
-            app_state_unlock();
+            /* go through the UI so the touch mapping turns with the panel */
+            lv_lock();
+            ui_set_rotation((uint8_t)r);
+            lv_unlock();
             uart_write_str("ok\r\n");
         } else {
             uart_write_str("ERR: 0..3\r\n");
+        }
+    } else if (strncmp(line, "autorot", 7) == 0) {
+        const char *arg = line + 7;
+        while (*arg == ' ') arg++;
+        if (strcmp(arg, "on") == 0 || strcmp(arg, "1") == 0) ui_shade_set_auto_rotate(true);
+        else if (strcmp(arg, "off") == 0 || strcmp(arg, "0") == 0) ui_shade_set_auto_rotate(false);
+        char buf[32];
+        snprintf(buf, sizeof(buf), "autorot %s\r\n", imu_auto_rotate() ? "on" : "off");
+        uart_write_str(buf);
+    } else if (strncmp(line, "orient", 6) == 0) {
+        const char *arg = line + 6;
+        while (*arg == ' ') arg++;
+        lv_lock();
+        if (strcmp(arg, "off") == 0) ui_orient_exit();
+        else ui_orient_test(atoi(arg));
+        lv_unlock();
+        uart_write_str("orient\r\n");
+    } else if (strncmp(line, "imu", 3) == 0) {
+        /* imu [seconds]: stream the gravity vector and the rotation the UI is
+         * using, so the axis mapping can be checked by turning the puck */
+        const int secs = (line[3] == ' ') ? atoi(line + 4) : 1;
+        const int samples = (secs > 0 ? secs : 1) * 4;
+        char buf[128];
+        for (int i = 0; i < samples; i++) {
+            float ax = 0, ay = 0, az = 0;
+            imu_accel(&ax, &ay, &az);
+            app_state_t st;
+            app_state_snapshot(&st);
+            snprintf(buf, sizeof(buf), "imu: ax=%.2f ay=%.2f az=%.2f rot=%u base=%u auto=%d\r\n",
+                     (double)ax, (double)ay, (double)az, (unsigned)st.rotation,
+                     (unsigned)config_get()->rotation, imu_auto_rotate() ? 1 : 0);
+            uart_write_str(buf);
+            vTaskDelay(pdMS_TO_TICKS(250));
         }
     } else if (strcmp(line, "reset") == 0) {
         config_reset();

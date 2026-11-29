@@ -32,10 +32,12 @@ lv_obj_t *ui_fish_create(lv_obj_t *parent)
 
     s_ring = ui_ring_arc(s_page, UI_RING_RADIUS, UI_RING_WIDTH, COL_OK, 255);
     ui_ring_arc_set(s_ring, 0, 360);
+    /* idle has no ring at all; ui_fish_update() shows it when a session starts */
+    lv_obj_add_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
 
     lv_obj_t *head = ui_icon_row(s_page, 7);
     lv_obj_align(head, LV_ALIGN_CENTER, 0, -74);
-    ui_image(head, &ic_fish, 28, COL_ACCENT, LV_OPA_COVER);
+    ui_image(head, &ic_whale, 28, COL_ACCENT, LV_OPA_COVER);
     ui_label(head, F_CJK15, COL_TEXT_2, "大肥鱼");
 
     s_balance = ui_label(s_page, F_D40, COL_TEXT, "--");
@@ -59,19 +61,19 @@ void ui_fish_update(const app_state_t *st)
         const bool compact = st->balance >= 1000.0;
         lv_obj_set_style_text_font(s_balance, compact ? F_D28 : F_D40, 0);
         snprintf(buf, sizeof(buf), "¥%.2f", st->balance);
-        lv_label_set_text(s_balance, buf);
+        ui_label_set(s_balance, buf);
         lv_obj_set_style_text_color(s_balance, st->low_balance ? COL_WARN : COL_TEXT, 0);
     } else {
         lv_obj_set_style_text_font(s_balance, F_D28, 0);
-        lv_label_set_text(s_balance, st->account_ok ? "未登录" : "--");
+        ui_label_set(s_balance, st->account_ok ? "未登录" : "--");
         lv_obj_set_style_text_color(s_balance, COL_TEXT_3, 0);
     }
 
     if (st->account_ok) {
         snprintf(buf, sizeof(buf), "今日 ¥%.2f", st->today_spend);
-        lv_label_set_text(s_spend, buf);
+        ui_label_set(s_spend, buf);
     } else {
-        lv_label_set_text(s_spend, "等待余额");
+        ui_label_set(s_spend, "等待余额");
     }
 
     fish_state_t state = fish_state_of(st);
@@ -79,34 +81,41 @@ void ui_fish_update(const app_state_t *st)
     switch (state) {
     case FISH_ERROR:
         color = COL_DANGER;
-        lv_label_set_text(s_state, "会话异常");
+        ui_label_set(s_state, "会话异常");
         break;
     case FISH_PENDING:
         color = COL_WARN;
         snprintf(buf, sizeof(buf), "%d 个等待回答", st->session_pending);
-        lv_label_set_text(s_state, buf);
+        ui_label_set(s_state, buf);
         break;
     case FISH_RUNNING:
         color = COL_OK;
         snprintf(buf, sizeof(buf), "%d 个运行中", st->session_running);
-        lv_label_set_text(s_state, buf);
+        ui_label_set(s_state, buf);
         break;
     default:
         color = COL_TEXT_3;
-        lv_label_set_text(s_state, st->session_count > 0 ? "空闲" : "暂无会话");
+        ui_label_set(s_state, st->session_count > 0 ? "空闲" : "暂无会话");
         break;
     }
     lv_obj_set_style_text_color(s_state, color, 0);
     lv_obj_set_style_bg_color(s_state_dot, color, 0);
     lv_obj_set_style_shadow_color(s_state_dot, color, 0);
 
-    const lv_color_t ring_color = (state == FISH_IDLE) ? ui_dim() : color;
-    lv_obj_set_style_arc_color(s_ring, ring_color, LV_PART_INDICATOR);
-    const bool breathe = (state != FISH_IDLE);
-    if (breathe != s_breathing) {
-        s_breathing = breathe;
-        ui_ring_breathe(s_ring, breathe, ring_color);
-    } else {
-        lv_obj_set_style_arc_color(s_ring, ring_color, LV_PART_INDICATOR);
+    /* The ring only exists while something is happening: idle is a plain page,
+     * running / waiting for an answer / error breathe around it. */
+    if (state == FISH_IDLE) {
+        lv_obj_add_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
+        if (s_breathing) {
+            s_breathing = false;
+            ui_ring_breathe(s_ring, false, color);
+        }
+        return;
+    }
+    lv_obj_remove_flag(s_ring, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_arc_color(s_ring, color, LV_PART_INDICATOR);
+    if (!s_breathing) {
+        s_breathing = true;
+        ui_ring_breathe(s_ring, true, color);
     }
 }

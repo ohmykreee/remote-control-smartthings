@@ -56,6 +56,13 @@ void provision_open(void);
 /** Scan again from the list. */
 void provision_rescan(void);
 
+/**
+ * Bring up our own access point and show the address page instead of joining a
+ * network: the way in when the router cannot be reached (metal case, no
+ * credentials yet). The page also hosts the switch that turns it off again.
+ */
+void provision_portal_open(void);
+
 /** A row was tapped; returns true when a passphrase is needed. */
 bool provision_select(int index);
 

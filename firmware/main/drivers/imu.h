@@ -13,5 +13,9 @@ void imu_start(void (*rotation_cb)(uint8_t rotation));
 void imu_set_auto_rotate(bool enabled);
 bool imu_auto_rotate(void);
 
+/** Adopt a rotation that was applied from elsewhere (console, calibration
+ *  screen) so the next gravity sample does not fight it. */
+void imu_set_rotation(uint8_t rotation);
+
 /** Smoothed acceleration in g (device frame). */
 void imu_accel(float *x, float *y, float *z);

@@ -52,7 +52,10 @@ const ICONS = {
   ic_next: ['skip-forward', 32],
   ic_music: ['music', 16],
 
-  ic_fish: ['fish', 28],
+  /* the 大肥鱼 page: the whale tail the dsh chat UI draws while a turn is
+   * running (RunningWhaleTail.tsx), lifted as a 16x16 outline instead of a
+   * whole fish -- its hairline stroke needs its own weight override */
+  ic_whale: ['whale-tail', 28, 1.4],
 
   ic_cpu: ['cpu', 18],
   ic_mem: ['memory-stick', 18],
@@ -88,13 +91,13 @@ function strokeFor(size) {
   return 2.4;
 }
 
-function loadSvg(name, size) {
+function loadSvg(name, size, stroke) {
   const file = path.join(srcDir, `${name}.svg`);
   if (!fs.existsSync(file)) return null;
   let svg = fs.readFileSync(file, 'utf8');
   // force a white stroke with rounded joins at the requested weight
   svg = svg.replace(/stroke="[^"]*"/g, 'stroke="#ffffff"');
-  svg = svg.replace(/stroke-width="[^"]*"/g, `stroke-width="${strokeFor(size)}"`);
+  svg = svg.replace(/stroke-width="[^"]*"/g, `stroke-width="${stroke ?? strokeFor(size)}"`);
   svg = svg.replace(/fill="[^"]*"/g, 'fill="none"');
   return svg;
 }
@@ -122,8 +125,9 @@ const bodies = [];
 const decls = [];
 const missing = [];
 
-for (const [name, [file, size]] of Object.entries(ICONS)) {
-  const svg = loadSvg(file, size);
+for (const [name, spec] of Object.entries(ICONS)) {
+  const [file, size, stroke] = spec;
+  const svg = loadSvg(file, size, stroke);
   if (!svg) {
     missing.push(file);
     continue;

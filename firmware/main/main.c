@@ -26,6 +26,7 @@
 #include "provision.h"
 #include "timekeeper.h"
 #include "ui.h"
+#include "ui_shade.h"
 #include "util.h"
 #include "wifi_manager.h"
 
@@ -50,12 +51,7 @@ static void media_action(const char *action)
 
 static void rotation_changed(uint8_t rotation)
 {
-    display_set_rotation(rotation);
-    touch_set_rotation(rotation);
-    app_state_lock();
-    app_state_mut()->rotation = rotation;
-    app_state_unlock();
-    app_state_mark_dirty(ST_DIRTY_DEVICE);
+    ui_set_rotation(rotation);
 }
 
 static void ui_task(void *arg)
@@ -130,9 +126,11 @@ void app_main(void)
         const bool sta = wifi_manager_sta_connected();
 
         if (phase == PROV_IDLE) {
-            /* the long-press address screen sits on top of the pages */
-            if (!ui_config_visible() && ui_setup_visible()) ui_show_main();
-        } else if (!ui_setup_visible()) {
+            /* the pull-down shade may cover the pages, keep them underneath */
+            if (!ui_shade_visible() && !ui_shade_asleep() && ui_setup_visible()) ui_show_main();
+        } else if (!ui_setup_visible() && !ui_shade_asleep() && !ui_shade_visible()) {
+            /* while the panel is off the black screen stays; the next wake
+             * hands over to the setup flow if it is still needed */
             ui_show_setup();
         }
 

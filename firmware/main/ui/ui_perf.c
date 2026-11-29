@@ -37,10 +37,10 @@ static void set_quad(int q, float percent)
 
 static lv_obj_t *metric(lv_obj_t *parent, const void *icon, lv_color_t color, int x, int y, lv_obj_t **txt)
 {
-    lv_obj_t *row = ui_icon_row(parent, 5);
+    lv_obj_t *row = ui_icon_row(parent, 4);
     lv_obj_align(row, LV_ALIGN_CENTER, x, y);
     ui_image(row, icon, 18, color, LV_OPA_COVER);
-    *txt = ui_label(row, F_D16, color, "0%");
+    *txt = ui_label(row, F_D20, color, "0%");
     return row;
 }
 
@@ -48,22 +48,39 @@ lv_obj_t *ui_perf_create(lv_obj_t *parent)
 {
     s_page = ui_page_create(parent);
 
-    const lv_color_t colors[4] = {ui_accent(), COL_CYAN, COL_VIOLET, COL_PINK};
+    /* four fixed hues -- the arcs read as CPU / memory / GPU / video memory at a
+     * glance and must not change with the console's accent colour */
+    const lv_color_t colors[4] = {COL_ACCENT, COL_CYAN, COL_VIOLET, COL_PINK};
     for (int q = 0; q < 4; q++) {
         s_arc[q] = ui_ring_arc(s_page, UI_RING_RADIUS, UI_RING_WIDTH, colors[q], 255);
     }
-    ui_theme_track(s_arc[Q_CPU], LV_STYLE_ARC_COLOR, LV_PART_INDICATOR, 0);
 
-    metric(s_page, &ic_cpu, ui_accent(), -52, -58, &s_txt[Q_CPU]);
-    ui_theme_track(s_txt[Q_CPU], LV_STYLE_TEXT_COLOR, 0, 0);
-    metric(s_page, &ic_mem, COL_CYAN, 52, -58, &s_txt[Q_MEM]);
-    metric(s_page, &ic_gpu, COL_VIOLET, -52, 58, &s_txt[Q_GPU]);
-    metric(s_page, &ic_vram, COL_PINK, 52, 58, &s_txt[Q_VRAM]);
+    /* the numbers sit inside their own quarter with a margin to the band;
+     * the middle is left to the temperature core */
+    metric(s_page, &ic_cpu, COL_ACCENT, -50, -44, &s_txt[Q_CPU]);
+    metric(s_page, &ic_mem, COL_CYAN, 50, -44, &s_txt[Q_MEM]);
+    metric(s_page, &ic_gpu, COL_VIOLET, -50, 44, &s_txt[Q_GPU]);
+    metric(s_page, &ic_vram, COL_PINK, 50, 44, &s_txt[Q_VRAM]);
 
-    lv_obj_t *center = ui_icon_row(s_page, 6);
-    lv_obj_align(center, LV_ALIGN_CENTER, 0, -4);
-    ui_image(center, &ic_temp, 18, COL_TEXT_2, LV_OPA_COVER);
-    s_temp = ui_label(center, F_D28, COL_TEXT, "--°");
+    lv_obj_t *core = lv_obj_create(s_page);
+    lv_obj_remove_style_all(core);
+    lv_obj_set_size(core, 100, 56);
+    lv_obj_align(core, LV_ALIGN_CENTER, 0, 0);
+    lv_obj_set_style_radius(core, 18, 0);
+    lv_obj_set_style_bg_color(core, lv_color_hex(0x081412), 0);
+    lv_obj_set_style_bg_opa(core, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(core, lv_color_hex(0x16302B), 0);
+    lv_obj_set_style_border_width(core, 1, 0);
+    lv_obj_remove_flag(core, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(core, LV_OBJ_FLAG_CLICKABLE);
+
+    lv_obj_t *row = ui_icon_row(core, 4);
+    lv_obj_align(row, LV_ALIGN_CENTER, 0, -9);
+    ui_image(row, &ic_temp, 18, COL_TEXT_2, LV_OPA_COVER);
+    s_temp = ui_label(row, F_D28, COL_TEXT, "--°");
+
+    lv_obj_t *caption = ui_label(core, F_CJK13, COL_TEXT_3, "GPU 温度");
+    lv_obj_align(caption, LV_ALIGN_CENTER, 0, 15);
     return s_page;
 }
 
@@ -76,19 +93,19 @@ void ui_perf_update(const app_state_t *st)
     set_quad(Q_VRAM, st->vram_percent);
 
     snprintf(buf, sizeof(buf), "%.0f%%", st->cpu_usage);
-    lv_label_set_text(s_txt[Q_CPU], buf);
+    ui_label_set(s_txt[Q_CPU], buf);
     snprintf(buf, sizeof(buf), "%.0f%%", st->mem_percent);
-    lv_label_set_text(s_txt[Q_MEM], buf);
+    ui_label_set(s_txt[Q_MEM], buf);
     snprintf(buf, sizeof(buf), "%.0f%%", st->gpu_util);
-    lv_label_set_text(s_txt[Q_GPU], buf);
+    ui_label_set(s_txt[Q_GPU], buf);
     snprintf(buf, sizeof(buf), "%.0f%%", st->vram_percent);
-    lv_label_set_text(s_txt[Q_VRAM], buf);
+    ui_label_set(s_txt[Q_VRAM], buf);
 
     if (st->gpu_temp > 0) {
         snprintf(buf, sizeof(buf), "%d°", st->gpu_temp);
-        lv_label_set_text(s_temp, buf);
+        ui_label_set(s_temp, buf);
         lv_obj_set_style_text_color(s_temp, st->gpu_temp >= 80 ? COL_DANGER : COL_TEXT, 0);
     } else {
-        lv_label_set_text(s_temp, "--°");
+        ui_label_set(s_temp, "--°");
     }
 }

@@ -18,22 +18,32 @@
 static const char *TAG = "touch";
 
 #define CST816S_ADDR 0x15
-#define REG_GESTURE 0x01
 #define REG_TOUCH 0x02
 #define REG_CHIP_ID 0xA7
+#define REG_DIS_AUTOSLEEP 0xFE
+
+/** The CST816S stops answering I2C about this many failed polls after it sleeps. */
+#define RECOVER_AFTER_FAILS 90
+/** Give up faster next time if the controller keeps dying, up to this gap. */
+#define RECOVER_MAX_FAILS 900
 
 static i2c_master_dev_handle_t s_dev;
 static uint8_t s_rotation;
 static bool s_pressed;
 static uint16_t s_raw_x, s_raw_y;
 static int64_t s_press_started_ms;
+/* press position in screen coordinates (after the rotation), so a swipe keeps
+ * its meaning when the panel is turned */
 static uint16_t s_press_x, s_press_y;
-static bool s_long_fired;
-static void (*s_long_press_cb)(void);
+static bool s_ignore_gesture;
 static void (*s_swipe_cb)(int dir);
+static void (*s_vswipe_cb)(int dir);
+static bool (*s_press_cb)(void);
 static int64_t s_swiped_at = -10000;
 
 static uint32_t s_io_fail;
+static uint32_t s_fail_streak;
+static uint32_t s_recover_gap = RECOVER_AFTER_FAILS;
 
 static esp_err_t reg_read(uint8_t reg, uint8_t *buf, size_t len)
 {
@@ -58,6 +68,42 @@ static esp_err_t reg_write(uint8_t reg, uint8_t value)
     return err;
 }
 
+/**
+ * A fresh CST816S sleeps after a few idle seconds and then NAKs every I2C
+ * transfer until something resets it. Polling the panel every 20 ms cannot
+ * prevent that (the timer counts touch activity, not reads), so turn the
+ * automatic low-power mode off; this has to be repeated after every reset.
+ */
+static void controller_configure(void)
+{
+    if (reg_write(REG_DIS_AUTOSLEEP, 0x01) != ESP_OK) {
+        ESP_LOGW(TAG, "could not disable touch auto sleep");
+    }
+}
+
+static void controller_pulse_reset(void)
+{
+    gpio_set_level(PIN_TOUCH_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(12));
+    gpio_set_level(PIN_TOUCH_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(60));
+}
+
+/**
+ * Last-resort recovery: the panel stopped answering. Reset the chip and start
+ * over; the finger that is down right now has to be lifted first.
+ */
+static void controller_recover(void)
+{
+    ESP_LOGW(TAG, "touch controller unresponsive, resetting");
+    s_fail_streak = 0;
+    s_pressed = false;
+    s_ignore_gesture = true;
+    if (s_recover_gap < RECOVER_MAX_FAILS) s_recover_gap += RECOVER_AFTER_FAILS;
+    controller_pulse_reset();
+    controller_configure();
+}
+
 esp_err_t touch_init(void)
 {
     gpio_config_t io = {
@@ -72,10 +118,8 @@ esp_err_t touch_init(void)
     };
     ESP_ERROR_CHECK(gpio_config(&irq));
 
-    gpio_set_level(PIN_TOUCH_RST, 0);
-    vTaskDelay(pdMS_TO_TICKS(12));
-    gpio_set_level(PIN_TOUCH_RST, 1);
-    vTaskDelay(pdMS_TO_TICKS(60));
+    /* a controller left in standby NAKs everything, so wake it before probing */
+    controller_pulse_reset();
 
     i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -87,6 +131,8 @@ esp_err_t touch_init(void)
         ESP_LOGE(TAG, "add device: %s", esp_err_to_name(err));
         return err;
     }
+
+    controller_configure();
 
     uint8_t id = 0;
     if (reg_read(REG_CHIP_ID, &id, 1) == ESP_OK) {
@@ -108,14 +154,19 @@ void touch_set_rotation(uint8_t rotation)
     s_rotation = rotation & 3;
 }
 
-void touch_set_long_press_cb(void (*cb)(void))
-{
-    s_long_press_cb = cb;
-}
-
 void touch_set_swipe_cb(void (*cb)(int dir))
 {
     s_swipe_cb = cb;
+}
+
+void touch_set_vswipe_cb(void (*cb)(int dir))
+{
+    s_vswipe_cb = cb;
+}
+
+void touch_set_press_cb(bool (*cb)(void))
+{
+    s_press_cb = cb;
 }
 
 bool touch_swiped_recently(void)
@@ -171,9 +222,15 @@ void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
      * second: reading it one byte late made the X high nibble do the job, so
      * every coordinate came out shifted a byte -- X/Y landed in the thousands
      * and no tap ever hit the widget under the finger. */
-    if (reg_read(REG_TOUCH, buf, sizeof(buf)) == ESP_OK) {
+    const esp_err_t err = reg_read(REG_TOUCH, buf, sizeof(buf));
+    if (err == ESP_OK) {
+        s_fail_streak = 0;
+        s_recover_gap = RECOVER_AFTER_FAILS;
         const uint8_t points = buf[0] & 0x0F;
-        if (points > 0) {
+        /* An idle CST8xx frame reads 0xFF everywhere; 0xFF & 0x0F is 15, and
+         * the resulting 0xFFF coordinates would look like a press in the
+         * bottom-right corner. The panel reports one or two contacts. */
+        if (points >= 1 && points <= 2) {
             uint32_t rx = (uint32_t)(((buf[1] & 0x0F) << 8) | buf[2]);
             uint32_t ry = (uint32_t)(((buf[3] & 0x0F) << 8) | buf[4]);
             /* Some controller builds report the full 12-bit range instead of
@@ -192,47 +249,52 @@ void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
                          (unsigned)x, (unsigned)y);
             }
         }
+    } else if (++s_fail_streak >= s_recover_gap) {
+        controller_recover();
     }
 
     const int64_t now = esp_timer_get_time() / 1000;
+    uint16_t lx = x, ly = y;
+    rotate_point(&lx, &ly);
+
     if (down) {
         s_raw_x = x;
         s_raw_y = y;
         if (!s_pressed) {
             s_pressed = true;
             s_press_started_ms = now;
-            s_press_x = x;
-            s_press_y = y;
-            s_long_fired = false;
-        } else if (!s_long_fired && s_long_press_cb) {
-            const int dx = (int)x - (int)s_press_x;
-            const int dy = (int)y - (int)s_press_y;
-            if (now - s_press_started_ms > 1200 && dx * dx + dy * dy < 400) {
-                s_long_fired = true;
-                s_pressed = false;
-                s_long_press_cb();
-                data->state = LV_INDEV_STATE_RELEASED;
-                return;
-            }
+            s_press_x = lx;
+            s_press_y = ly;
+            s_ignore_gesture = false;
+            /* the first touch after the panel went black only wakes it */
+            if (s_press_cb && s_press_cb()) s_ignore_gesture = true;
         }
-        uint16_t lx = x, ly = y;
-        rotate_point(&lx, &ly);
+        if (s_ignore_gesture) {
+            data->state = LV_INDEV_STATE_RELEASED;
+            return;
+        }
         data->point.x = lx;
         data->point.y = ly;
         data->state = LV_INDEV_STATE_PRESSED;
     } else {
-        if (s_pressed) {
-            const int dx = (int)s_raw_x - (int)s_press_x;
-            const int dy = (int)s_raw_y - (int)s_press_y;
+        if (s_pressed && !s_ignore_gesture) {
+            const int dx = (int)lx - (int)s_press_x;
+            const int dy = (int)ly - (int)s_press_y;
+            const int adx = abs(dx);
+            const int ady = abs(dy);
             const int64_t held = now - s_press_started_ms;
-            if (!s_long_fired && (dx > 42 || dx < -42) && abs(dy) < abs(dx) && held < 800) {
-                s_swiped_at = now;
-                if (s_swipe_cb) s_swipe_cb(dx < 0 ? -1 : 1);
+            if (held < 800) {
+                if (adx > 42 && adx >= ady) {
+                    s_swiped_at = now;
+                    if (s_swipe_cb) s_swipe_cb(dx < 0 ? -1 : 1);
+                } else if (ady > 42) {
+                    s_swiped_at = now;
+                    if (s_vswipe_cb) s_vswipe_cb(dy < 0 ? -1 : 1);
+                }
             }
         }
         s_pressed = false;
-        uint16_t lx = x, ly = y;
-        rotate_point(&lx, &ly);
+        s_ignore_gesture = false;
         data->point.x = lx;
         data->point.y = ly;
         data->state = LV_INDEV_STATE_RELEASED;

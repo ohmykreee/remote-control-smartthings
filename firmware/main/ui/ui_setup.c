@@ -19,6 +19,7 @@
 
 #include "esp_log.h"
 #include "provision.h"
+#include "ui_config.h"
 #include "ui_icons.h"
 #include "ui_theme.h"
 #include "util.h"
@@ -64,16 +65,8 @@ static lv_obj_t *s_key_grid;
 static lv_obj_t *s_key_join;
 static lv_obj_t *s_key_join_label;
 
-static lv_obj_t *s_cfg_head_icon;
-static lv_obj_t *s_cfg_title;
-static lv_obj_t *s_cfg_switch;
-static lv_obj_t *s_cfg_ap_label;
-static lv_obj_t *s_cfg_wifi_link;
-static char s_cfg_url[48];
-static bool s_config_updating;
-
-static lv_obj_t *s_online_ip;
-static lv_obj_t *s_online_qr;
+/** QR / address panel of the online screen (the shade has its own instance). */
+static ui_config_t s_online_cfg;
 
 static char s_pass[CFG_PASS_MAX];
 static bool s_shift;
@@ -147,6 +140,12 @@ static void rescan_cb(lv_event_t *e)
 {
     (void)e;
     provision_rescan();
+}
+
+static void portal_cb(lv_event_t *e)
+{
+    (void)e;
+    provision_portal_open();
 }
 
 static void build_status(void)
@@ -234,13 +233,24 @@ static void build_list(void)
     lv_obj_set_scroll_dir(s_list_rows, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_list_rows, LV_SCROLLBAR_MODE_OFF);
 
-    lv_obj_t *refresh = tile(s_scr_list, 82, 24);
-    lv_obj_t *row = ui_icon_row(refresh, 6);
-    ui_image(row, &ic_refresh, 16, COL_TEXT_2, LV_OPA_COVER);
+    /* two actions under the list: scan again, or bring up our own access point
+     * and jump straight to the QR page (the way in when the router cannot be
+     * reached from inside the case) */
+    lv_obj_t *refresh = tile(s_scr_list, 70, 22);
+    lv_obj_t *row = ui_icon_row(refresh, 5);
+    ui_image(row, &ic_refresh, 14, COL_TEXT_2, LV_OPA_COVER);
     ui_label(row, F_CJK13, COL_TEXT_2, "扫描");
     lv_obj_center(row);
-    lv_obj_align(refresh, LV_ALIGN_CENTER, 0, 86);
+    lv_obj_align(refresh, LV_ALIGN_CENTER, -38, 84);
     lv_obj_add_event_cb(refresh, rescan_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *hotspot = tile(s_scr_list, 70, 22);
+    lv_obj_t *hotspot_row = ui_icon_row(hotspot, 5);
+    ui_image(hotspot_row, &ic_wifi, 16, COL_TEXT_2, LV_OPA_COVER);
+    ui_label(hotspot_row, F_CJK13, COL_TEXT_2, "热点");
+    lv_obj_center(hotspot_row);
+    lv_obj_align(hotspot, LV_ALIGN_CENTER, 38, 84);
+    lv_obj_add_event_cb(hotspot, portal_cb, LV_EVENT_CLICKED, NULL);
 }
 
 static void list_rebuild(const prov_view_t *v)
@@ -273,7 +283,16 @@ static void list_rebuild(const prov_view_t *v)
 
 /* ---- keyboard screen ---- */
 
-static void keys_refresh(void);
+/* One widget per key slot, built once: changing the layout only rewrites the
+ * labels and the geometry. Rebuilding the grid on every tap -- deleting the
+ * button inside its own click callback and creating forty objects again --
+ * used to wedge the panel, and made every keystroke a heap round-trip. */
+#define KEYS_PER_ROW 10
+
+static lv_obj_t *s_key_btn[4][KEYS_PER_ROW];
+static lv_obj_t *s_key_txt[4][KEYS_PER_ROW];
+static lv_obj_t *s_key_img[4][KEYS_PER_ROW];
+static bool s_keys_built;
 
 static int key_units(char code)
 {
@@ -289,38 +308,6 @@ static void key_append(char code)
     if (len + 1 >= sizeof(s_pass)) return;
     s_pass[len] = code;
     s_pass[len + 1] = '\0';
-}
-
-static void key_press(char code)
-{
-    const size_t len = strlen(s_pass);
-    switch (code) {
-    case KSHIFT:
-        s_shift = !s_shift;
-        keys_refresh();
-        return;
-    case KBACK:
-        if (len) s_pass[len - 1] = '\0';
-        keys_refresh();
-        return;
-    case KPAGE:
-        s_sym = !s_sym;
-        keys_refresh();
-        return;
-    case KSPACE:
-        key_append(' ');
-        break;
-    default:
-        key_append(code);
-        break;
-    }
-    keys_refresh();
-}
-
-static void key_event(lv_event_t *e)
-{
-    const char *code = (const char *)lv_event_get_user_data(e);
-    if (code) key_press(*code);
 }
 
 static void update_password_label(void)
@@ -348,22 +335,42 @@ static void update_password_label(void)
 
 static void join_update(void)
 {
+    if (!s_key_join) return;
     const bool ready = strlen(s_pass) >= 8;
     lv_obj_set_style_bg_color(s_key_join, ready ? ui_accent() : lv_color_hex(0x12211F), 0);
     lv_obj_set_style_text_color(s_key_join_label, ready ? COL_BG : COL_TEXT_3, 0);
 }
 
-static void keys_refresh(void)
+static void key_text(int row, int slot, const char *text, const lv_font_t *font, lv_color_t color)
 {
-    if (!s_key_grid) return;
-    lv_obj_clean(s_key_grid);
+    lv_obj_t *label = s_key_txt[row][slot];
+    lv_label_set_text(label, text);
+    lv_obj_set_style_text_font(label, font, 0);
+    lv_obj_set_style_text_color(label, color, 0);
+    lv_obj_remove_flag(label, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_key_img[row][slot], LV_OBJ_FLAG_HIDDEN);
+}
+
+static void key_symbol(int row, int slot, const void *icon, lv_color_t color)
+{
+    lv_obj_t *img = s_key_img[row][slot];
+    lv_image_set_src(img, icon);
+    lv_obj_set_style_image_recolor(img, color, 0);
+    lv_obj_remove_flag(img, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_key_txt[row][slot], LV_OBJ_FLAG_HIDDEN);
+}
+
+/** Lay the current mode's rows out over the prebuilt key slots. */
+static void keys_layout(void)
+{
+    if (!s_key_grid || !s_keys_built) return;
     const char *const *rows = s_sym ? kRowsSym : (s_shift ? kRowsUpper : kRowsLower);
 
     for (int r = 0; r < 4; r++) {
         const char *p = rows[r];
         int width = 0;
         int n = 0;
-        for (const char *k = p; *k && n < 10; k++) {
+        for (const char *k = p; *k && n < KEYS_PER_ROW; k++) {
             const int u = key_units(*k);
             width += u * KEY_UNIT + (u - 1) * KEY_GAP + KEY_GAP;
             n++;
@@ -372,37 +379,114 @@ static void keys_refresh(void)
         int x = -width / 2;
         const int y = ROW0_Y + r * ROW_PITCH;
 
-        int idx = 0;
-        for (const char *k = p; *k && idx < 10; k++, idx++) {
+        int slot = 0;
+        for (const char *k = p; *k && slot < KEYS_PER_ROW; k++, slot++) {
             const char code = *k;
             const int u = key_units(code);
             const int w = u * KEY_UNIT + (u - 1) * KEY_GAP;
-            s_codes[r][idx] = code;
-
-            lv_obj_t *btn = tile(s_key_grid, w, KEY_HEIGHT);
+            lv_obj_t *btn = s_key_btn[r][slot];
+            s_codes[r][slot] = code;
+            lv_obj_remove_flag(btn, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_set_size(btn, w, KEY_HEIGHT);
             lv_obj_align(btn, LV_ALIGN_CENTER, x + w / 2, y);
-            lv_obj_add_event_cb(btn, key_event, LV_EVENT_CLICKED, &s_codes[r][idx]);
+            lv_obj_set_style_bg_color(btn, lv_color_hex(0x0D1917), 0);
 
             if (code == KSHIFT) {
                 if (s_shift) lv_obj_set_style_bg_color(btn, ui_accent(), 0);
-                lv_obj_t *icon = ui_image(btn, &ic_up, 12, s_shift ? COL_BG : COL_TEXT, LV_OPA_COVER);
-                lv_obj_center(icon);
+                key_symbol(r, slot, &ic_up, s_shift ? COL_BG : COL_TEXT);
             } else if (code == KBACK) {
-                lv_obj_t *icon = ui_image(btn, &ic_delete, 16, COL_TEXT, LV_OPA_COVER);
-                lv_obj_center(icon);
+                key_symbol(r, slot, &ic_delete, COL_TEXT);
             } else if (code == KPAGE) {
-                centered_label(btn, F_D12, COL_TEXT_2, s_sym ? "ABC" : "123");
+                key_text(r, slot, s_sym ? "ABC" : "123", F_D12, COL_TEXT_2);
             } else if (code == KSPACE) {
-                centered_label(btn, F_CJK13, COL_TEXT_3, "空格");
+                key_text(r, slot, "空格", F_CJK13, COL_TEXT_3);
             } else {
                 char label[2] = {code, '\0'};
-                centered_label(btn, F_D12, COL_TEXT, label);
+                key_text(r, slot, label, F_D12, COL_TEXT);
             }
             x += w + KEY_GAP;
+        }
+        for (; slot < KEYS_PER_ROW; slot++) {
+            lv_obj_add_flag(s_key_btn[r][slot], LV_OBJ_FLAG_HIDDEN);
         }
     }
     update_password_label();
     join_update();
+}
+
+static void key_press(char code)
+{
+    const size_t len = strlen(s_pass);
+    switch (code) {
+    case KSHIFT:
+        s_shift = !s_shift;
+        keys_layout();
+        return;
+    case KBACK:
+        if (len) s_pass[len - 1] = '\0';
+        update_password_label();
+        join_update();
+        return;
+    case KPAGE:
+        s_sym = !s_sym;
+        keys_layout();
+        return;
+    case KSPACE:
+        key_append(' ');
+        break;
+    default:
+        key_append(code);
+        break;
+    }
+    update_password_label();
+    join_update();
+}
+
+static void key_event(lv_event_t *e)
+{
+    const char *code = (const char *)lv_event_get_user_data(e);
+    if (code) key_press(*code);
+}
+
+/**
+ * Create the forty key widgets and lay them out. Kept on demand: the keys are
+ * 120 objects (~12 KB of internal RAM) that do nothing once the join has been
+ * submitted, and the WebSocket client needs a free 8 KB block right after.
+ */
+static void keys_build(void)
+{
+    if (!s_key_grid || s_keys_built) return;
+    for (int r = 0; r < 4; r++) {
+        for (int slot = 0; slot < KEYS_PER_ROW; slot++) {
+            lv_obj_t *btn = tile(s_key_grid, KEY_UNIT, KEY_HEIGHT);
+            lv_obj_add_event_cb(btn, key_event, LV_EVENT_CLICKED, &s_codes[r][slot]);
+            lv_obj_t *txt = centered_label(btn, F_D12, COL_TEXT, "");
+            lv_obj_t *img = ui_image(btn, &ic_up, 14, COL_TEXT, LV_OPA_COVER);
+            lv_obj_center(img);
+            lv_obj_add_flag(img, LV_OBJ_FLAG_HIDDEN);
+            s_key_btn[r][slot] = btn;
+            s_key_txt[r][slot] = txt;
+            s_key_img[r][slot] = img;
+        }
+    }
+    s_keys_built = true;
+    keys_layout();
+}
+
+/** Drop the keys again: the keyboard is only on screen while a password is
+ *  being typed, and its widgets are the largest chunk of idle UI memory. */
+static void keys_free(void)
+{
+    if (!s_keys_built || !s_key_grid) return;
+    lv_obj_clean(s_key_grid);
+    for (int r = 0; r < 4; r++) {
+        for (int slot = 0; slot < KEYS_PER_ROW; slot++) {
+            s_key_btn[r][slot] = NULL;
+            s_key_txt[r][slot] = NULL;
+            s_key_img[r][slot] = NULL;
+        }
+    }
+    s_keys_built = false;
 }
 
 static void back_cb(lv_event_t *e)
@@ -450,31 +534,17 @@ static void build_keys(void)
     lv_obj_add_event_cb(s_key_join, join_cb, LV_EVENT_CLICKED, NULL);
 }
 
-/* ---- config screen (QR + temporary access point) ---- */
+/* ---- online screen (the same QR panel the shade shows) ---- */
 
 static void config_tap_cb(lv_event_t *e)
 {
     (void)e;
     provision_close();
-    ui_hide_config();
+    ui_show_main();
 }
 
-static void ap_switch_cb(lv_event_t *e)
+static void wifi_link_cb(void)
 {
-    if (s_config_updating) return;
-    lv_obj_t *sw = lv_event_get_target(e);
-    if (lv_obj_has_state(sw, LV_STATE_CHECKED)) {
-        wifi_manager_start_ap();
-    } else {
-        wifi_manager_stop_ap();
-    }
-    s_rev_seen = 0; /* redraw the QR and the address right away */
-}
-
-static void wifi_link_cb(lv_event_t *e)
-{
-    (void)e;
-    ui_hide_config();
     provision_open();
 }
 
@@ -487,81 +557,17 @@ static void build_online(void)
     lv_obj_add_flag(tap, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(tap, config_tap_cb, LV_EVENT_CLICKED, NULL);
 
-    s_cfg_head_icon = ui_image(s_scr_online, &ic_check, 18, ui_accent(), LV_OPA_COVER);
-    lv_obj_align(s_cfg_head_icon, LV_ALIGN_CENTER, -34, -98);
-    s_cfg_title = ui_label(s_scr_online, F_CJK13, ui_accent(), "已连接");
-    lv_obj_align(s_cfg_title, LV_ALIGN_CENTER, 12, -98);
-
-    s_online_ip = ui_label(s_scr_online, F_D20, COL_TEXT, "");
-    lv_obj_align(s_online_ip, LV_ALIGN_CENTER, 0, -74);
-
-    s_online_qr = lv_qrcode_create(s_scr_online);
-    lv_qrcode_set_size(s_online_qr, 88);
-    lv_qrcode_set_dark_color(s_online_qr, COL_TEXT);
-    lv_qrcode_set_light_color(s_online_qr, COL_BG);
-    lv_obj_align(s_online_qr, LV_ALIGN_CENTER, 0, -12);
-
-    lv_obj_t *hint = ui_label(s_scr_online, F_CJK13, COL_TEXT_2, "手机浏览器打开");
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 44);
-
-    /* temporary access point: the switch below the QR, its name beside it */
-    s_cfg_switch = lv_switch_create(s_scr_online);
-    lv_obj_set_size(s_cfg_switch, 40, 20);
-    lv_obj_align(s_cfg_switch, LV_ALIGN_CENTER, 26, 66);
-    lv_obj_set_style_bg_color(s_cfg_switch, lv_color_hex(0x1B2D2A), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_cfg_switch, ui_accent(), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(s_cfg_switch, COL_TEXT, LV_PART_KNOB);
-    lv_obj_add_event_cb(s_cfg_switch, ap_switch_cb, LV_EVENT_VALUE_CHANGED, NULL);
-
-    s_cfg_ap_label = ui_label(s_scr_online, F_CJK13, COL_TEXT_2, "临时热点");
-    lv_obj_align(s_cfg_ap_label, LV_ALIGN_CENTER, -34, 66);
-
-    s_cfg_wifi_link = ui_label(s_scr_online, F_CJK13, COL_TEXT_3, "换 Wi-Fi");
-    lv_obj_add_flag(s_cfg_wifi_link, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(s_cfg_wifi_link, LV_ALIGN_CENTER, 0, 92);
-    lv_obj_add_event_cb(s_cfg_wifi_link, wifi_link_cb, LV_EVENT_CLICKED, NULL);
-
-}
-
-/** Where the phone should look: the access point when it is up, else the link. */
-static void config_refresh(void)
-{
-    const bool ap = wifi_manager_ap_active();
-    const bool sta = wifi_manager_sta_connected();
-    const bool connected = sta || ap;
-
-    char url[48];
-    if (ap) {
-        snprintf(url, sizeof(url), "http://192.168.4.1");
-    } else if (sta) {
-        snprintf(url, sizeof(url), "http://%s", wifi_manager_ip());
-    } else {
-        snprintf(url, sizeof(url), "http://192.168.4.1");
-    }
-
-    lv_label_set_text(s_cfg_title, ap ? "临时热点" : (sta ? "已连接" : "未联网"));
-    lv_obj_set_style_text_color(s_cfg_title, ap ? COL_AMBER : (sta ? ui_accent() : COL_WARN), 0);
-    lv_obj_set_style_image_recolor(s_cfg_head_icon, ap ? COL_AMBER : (sta ? ui_accent() : COL_WARN), 0);
-    lv_image_set_src(s_cfg_head_icon, connected ? &ic_check : &ic_wifi_off);
-
-    if (ap) {
-        lv_obj_set_style_text_font(s_online_ip, F_D16, 0);
-        lv_label_set_text(s_online_ip, wifi_manager_ap_ssid());
-    } else {
-        lv_obj_set_style_text_font(s_online_ip, F_D20, 0);
-        lv_label_set_text(s_online_ip, sta ? wifi_manager_ip() : "--");
-    }
-    lv_label_set_text(s_cfg_ap_label, ap ? "热点已开" : "临时热点");
-
-    if (strcmp(url, s_cfg_url) != 0) {
-        snprintf(s_cfg_url, sizeof(s_cfg_url), "%s", url);
-        lv_qrcode_update(s_online_qr, s_cfg_url, (uint32_t)strlen(s_cfg_url));
-    }
-
-    s_config_updating = true;
-    if (ap) lv_obj_add_state(s_cfg_switch, LV_STATE_CHECKED);
-    else lv_obj_clear_state(s_cfg_switch, LV_STATE_CHECKED);
-    s_config_updating = false;
+    static const ui_config_layout_t layout = {
+        .title_y = -98,
+        .ip_y = -74,
+        .qr_y = -12,
+        .qr_size = 88,
+        .hint_y = 44,
+        .switch_y = 66,
+        .link_y = 92,
+        .wifi_cb = wifi_link_cb,
+    };
+    ui_config_build(&s_online_cfg, s_scr_online, &layout);
 }
 
 /* ---- public ---- */
@@ -574,11 +580,6 @@ lv_obj_t *ui_setup_init(void)
     build_online();
     s_phase_seen = (prov_phase_t)-1;
     return s_scr_status;
-}
-
-lv_obj_t *ui_setup_config_screen(void)
-{
-    return s_scr_online;
 }
 
 lv_obj_t *ui_setup_screen(void)
@@ -595,6 +596,7 @@ lv_obj_t *ui_setup_screen(void)
 
 static void refresh(const prov_view_t *v)
 {
+    if (v->phase != PROV_KEYBOARD) keys_free();
     switch (v->phase) {
     case PROV_SCANNING:
         status_show(true, "正在扫描", "附近可用的 Wi-Fi", false, false);
@@ -614,13 +616,14 @@ static void refresh(const prov_view_t *v)
             s_pass[0] = '\0';
             s_shift = false;
             s_sym = false;
-            keys_refresh();
         }
+        keys_build();
+        keys_layout();
         lv_label_set_text(s_key_ssid, v->target);
         join_update();
         break;
     case PROV_ONLINE:
-        config_refresh();
+        ui_config_refresh(&s_online_cfg);
         break;
     default:
         break;
@@ -630,19 +633,15 @@ static void refresh(const prov_view_t *v)
 void ui_setup_preview_text(const char *text)
 {
     snprintf(s_pass, sizeof(s_pass), "%s", text ? text : "");
-    keys_refresh();
+    keys_build();
+    keys_layout();
 }
 
-void ui_setup_poll(bool setup_active, bool config_active)
+void ui_setup_poll(bool setup_active)
 {
-    if (!setup_active && !config_active) {
+    if (!setup_active) {
         s_rev_seen = 0;
         s_phase_seen = (prov_phase_t)-1;
-        return;
-    }
-    if (config_active) {
-        if (lv_screen_active() != s_scr_online) lv_screen_load(s_scr_online);
-        config_refresh();
         return;
     }
     prov_view_t v;

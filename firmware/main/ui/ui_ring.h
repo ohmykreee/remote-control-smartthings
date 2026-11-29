@@ -42,35 +42,3 @@ void ui_ring_head_place(lv_obj_t *head, int center_deg, int length_deg);
 
 /** Start/stop a slow breathing animation on an arc. */
 void ui_ring_breathe(lv_obj_t *arc, bool enable, lv_color_t color);
-
-/**
- * A ring arc drawn as a strip of short arcs with interpolated colours, so the
- * progress reads as a gradient instead of two flat halves meeting at a seam.
- * LVGL arcs take one colour each; segments are the cheapest way to a fade.
- */
-#define UI_RING_GRADIENT_MAX 16
-
-typedef struct {
-    lv_obj_t *arc[UI_RING_GRADIENT_MAX];
-    int count;
-    int rotation;
-    lv_color_t from;
-    lv_color_t to;
-} ui_ring_gradient_t;
-
-/**
- * Build the segments; `from` is the colour at the start angle, `to` at the end,
- * and `rotation` moves the whole ring (0 = 3 o'clock, 180 = 9 o'clock).
- */
-void ui_ring_gradient_create(ui_ring_gradient_t *grad, lv_obj_t *parent, int count, lv_color_t from, lv_color_t to,
-                             int rotation);
-
-/** Paint [start_deg, end_deg) with the gradient; an empty range hides it. */
-void ui_ring_gradient_set(ui_ring_gradient_t *grad, int start_deg, int end_deg);
-
-/**
- * Progress around the whole circle in the ring's own frame: the colours stay
- * put at their angle and only the visible sweep grows, so the bar keeps its
- * palette from 0 to 100 %.
- */
-void ui_ring_gradient_span(ui_ring_gradient_t *grad, int span_deg);

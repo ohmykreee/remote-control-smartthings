@@ -35,6 +35,12 @@ static const char *TAG = "imu";
 #define IMU_SIGN_X 1
 #define IMU_SIGN_Y 1
 
+/** An orientation has to hold this long before it is applied. */
+#define ROTATE_SETTLE_MS 500
+/** After a rotation, ignore new ones for a while: turning the puck wobbles
+ *  through the quadrants and every accepted change repaints the whole panel. */
+#define ROTATE_COOLDOWN_MS 2000
+
 static i2c_master_dev_handle_t s_dev;
 static TaskHandle_t s_task;
 static bool s_auto_rotate = true;
@@ -42,6 +48,7 @@ static void (*s_rotation_cb)(uint8_t);
 static uint8_t s_rotation;
 static uint8_t s_candidate;
 static int64_t s_candidate_since;
+static int64_t s_cooldown_until;
 static float s_ax, s_ay, s_az;
 static bool s_have_sample;
 
@@ -92,8 +99,12 @@ esp_err_t imu_init(void)
     }
 
     qmi_write(REG_CTRL1, 0x60); /* address auto increment, little endian */
-    qmi_write(REG_CTRL2, 0x42); /* accel 500 Hz, +-8 g */
-    qmi_write(REG_CTRL3, 0x35); /* gyro 1000 Hz, +-512 dps */
+    /* CTRL2 / CTRL3: the range sits in the high nibble and the output rate in
+     * the low one. Writing them the other way round leaves the chip on an
+     * undefined range -- it then reports a fraction of a g at rest and the
+     * auto rotation guard never passes. */
+    qmi_write(REG_CTRL2, (0x02 << 4) | 0x04); /* accel +-8 g, 500 Hz */
+    qmi_write(REG_CTRL3, (0x05 << 4) | 0x03); /* gyro +-512 dps, 1000 Hz */
     qmi_write(REG_CTRL5, 0x11); /* accel + gyro low pass */
     qmi_write(REG_CTRL7, 0x03); /* enable accel + gyro */
     vTaskDelay(pdMS_TO_TICKS(30));
@@ -111,6 +122,13 @@ bool imu_auto_rotate(void)
     return s_auto_rotate;
 }
 
+void imu_set_rotation(uint8_t rotation)
+{
+    s_rotation = rotation & 3;
+    s_candidate = s_rotation;
+    s_candidate_since = esp_timer_get_time() / 1000;
+}
+
 void imu_accel(float *x, float *y, float *z)
 {
     if (x) *x = s_ax;
@@ -120,12 +138,19 @@ void imu_accel(float *x, float *y, float *z)
 
 static uint8_t rotation_from_gravity(float ax, float ay)
 {
-    /* Device upright: gravity pulls towards the bottom edge (-Y). */
+    /* Measured on the bench, not derived: with the puck in its normal pose and
+     * the UI at rotation 0, the marker on the panel's top edge is the one the
+     * eye calls top (gravity -0.93, 0.05); turning the puck 90 degrees clockwise
+     * puts the panel's *left* edge on top (gravity 0.04, 1.06) and needs
+     * rotation 3, the quarter turn that cancels it. So a clockwise turn drops
+     * gravity by 90 degrees in the XY plane and the rotation by one step:
+     * ay<0 -> 1, ax>0 -> 2, ay>0 -> 3, ax<0 -> 0. Every other assignment is off
+     * by a quarter turn in some pose, which is what made the UI look "always
+     * 90 degrees wrong". */
     if (fabsf(ay) >= fabsf(ax)) {
-        return (ay < 0) ? 0 : 2;
+        return (ay < 0) ? 1 : 3;
     }
-    /* Device turned clockwise: bottom edge points left, gravity +X. */
-    return (ax > 0) ? 3 : 1;
+    return (ax > 0) ? 2 : 0;
 }
 
 static void imu_task(void *arg)
@@ -158,8 +183,10 @@ static void imu_task(void *arg)
                     if (want != s_candidate) {
                         s_candidate = want;
                         s_candidate_since = now;
-                    } else if (want != s_rotation && now - s_candidate_since > 500) {
+                    } else if (want != s_rotation && now - s_candidate_since > ROTATE_SETTLE_MS &&
+                               now >= s_cooldown_until) {
                         s_rotation = want;
+                        s_cooldown_until = now + ROTATE_COOLDOWN_MS;
                         ESP_LOGI(TAG, "rotation -> %u (ax=%.2f ay=%.2f az=%.2f)", s_rotation, s_ax, s_ay, s_az);
                         if (s_rotation_cb) s_rotation_cb(s_rotation);
                     }

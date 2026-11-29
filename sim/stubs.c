@@ -20,8 +20,34 @@ void app_state_set_link(bool connected, const char *note) { (void)connected; (vo
 void app_state_init(void) {}
 
 void touch_set_swipe_cb(void (*cb)(int dir)) { (void)cb; }
-void touch_set_long_press_cb(void (*cb)(void)) { (void)cb; }
+void touch_set_vswipe_cb(void (*cb)(int dir)) { (void)cb; }
+void touch_set_press_cb(bool (*cb)(void)) { (void)cb; }
 bool touch_swiped_recently(void) { return false; }
+
+/* ---- panel and IMU stand-ins: the preview only needs the state to hold ---- */
+
+static uint8_t s_sim_rotation;
+static bool s_sim_autorot;
+
+void display_set_rotation(uint8_t rotation) { s_sim_rotation = (uint8_t)(rotation & 3); }
+void touch_set_rotation(uint8_t rotation) { (void)rotation; }
+bool touch_last_point(uint16_t *x, uint16_t *y)
+{
+    if (x) *x = 0;
+    if (y) *y = 0;
+    return false;
+}
+
+void imu_set_auto_rotate(bool enabled) { s_sim_autorot = enabled; }
+bool imu_auto_rotate(void) { return s_sim_autorot; }
+void imu_set_rotation(uint8_t rotation) { s_sim_rotation = (uint8_t)(rotation & 3); }
+void imu_accel(float *x, float *y, float *z)
+{
+    /* the preview sits in the upright pose */
+    if (x) *x = 0.0f;
+    if (y) *y = -1.0f;
+    if (z) *z = 0.0f;
+}
 
 int64_t sim_now_us(void)
 {
@@ -150,3 +176,33 @@ void wifi_manager_disconnect(void) {}
 void wifi_manager_set_scanning(bool scanning) { (void)scanning; }
 void wifi_manager_debug_info(void) {}
 uint16_t wifi_manager_scan(wifi_ap_record_t *out, uint16_t max) { (void)out; (void)max; return 0; }
+
+/* ---- provisioning: the extra entry the list's hotspot button uses ---- */
+
+void provision_portal_open(void)
+{
+    s_phase = PROV_ONLINE;
+    s_rev++;
+}
+
+/* ---- config + display: the shade drives brightness and switches the panel off ---- */
+
+#include "config.h"
+#include "drivers/display.h"
+
+static app_config_t s_sim_cfg = {.port = 38765, .brightness = 80};
+static uint8_t s_sim_brightness = 80;
+
+const app_config_t *config_get(void) { return &s_sim_cfg; }
+app_config_t *config_mut(void) { return &s_sim_cfg; }
+esp_err_t config_save(void) { return ESP_OK; }
+esp_err_t config_init(void) { return ESP_OK; }
+bool config_has_wifi(void) { return true; }
+
+void display_set_brightness(uint8_t percent) { s_sim_brightness = percent; }
+uint8_t display_get_brightness(void) { return s_sim_brightness; }
+
+/* ---- preview hooks ---- */
+
+void sim_set_ap(bool on) { s_sim_ap = on; s_rev++; }
+uint8_t sim_brightness(void) { return s_sim_brightness; }

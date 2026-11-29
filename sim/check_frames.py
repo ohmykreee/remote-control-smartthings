@@ -15,12 +15,17 @@ PAGES = (
     "weather",
     "music",
     "fish",
+    "fish-idle",
     "perf",
+    "shade-bright",
+    "shade-qr",
+    "shade-ap",
     "wifi-list",
     "wifi-keyboard",
     "wifi-scanning",
     "wifi-failed",
     "wifi-online",
+    "wifi-ap",
 )
 HEADER = b"P6\n240 240\n255\n"
 

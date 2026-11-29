@@ -152,7 +152,7 @@ void portal_send_index(httpd_req_t *req)
     chunk(req, "<button class=primary onclick=save()>保存</button><p id=msg></p>");
     snprintf(buf, sizeof(buf),
              "<section style='margin-top:16px'><p class=lbl>配网</p>"
-             "<p class=note style='margin:0 0 12px'>忘记后设备会回到屏幕配网；也可以在设备上长按进入二维码页。</p>"
+             "<p class=note style='margin:0 0 12px'>忘记后设备会回到屏幕配网；下拉面板第二页也有「换 Wi-Fi」入口。</p>"
              "<button class=danger onclick=forget()>忘记当前 Wi-Fi</button></section>"
              "<p class=meta>固件：RC Companion SmartThings<br>DSH：%s:%u%s</p></body></html>",
              cfg->host[0] ? cfg->host : "未设置", cfg->port, cfg->tls ? " · wss" : " · ws");

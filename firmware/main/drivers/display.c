@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
 
@@ -26,9 +27,19 @@ static uint8_t s_rotation;
 static uint8_t s_brightness = 80;
 static lv_display_t *s_disp;
 static lv_color_t *s_draw_buf[2];
+/* the flush is queued to SPI DMA; these describe the transfer in flight */
+static spi_transaction_t s_flush_txn[2];
+static uint8_t s_flush_idx;
+/* CS/DC toggling is hand-rolled, so commands and pixel transfers must not
+ * overlap: a command issued while the DMA still holds the wire would flip DC
+ * mid-frame and the panel reads pixel data as commands (white screen). */
+static SemaphoreHandle_t s_panel_lock;
 
-/* Panel draw buffer stride: 40 lines of RGB565 */
-#define DRAW_BUF_LINES 40
+/* Panel draw buffer stride: 24 lines of RGB565. Two of these are the largest
+ * internal-RAM block the firmware keeps; 40 lines (38 KB together) starved the
+ * TLS handshake of the contiguous 8 KB it needs, which showed up as a
+ * certificate allocation error from mbedTLS. */
+#define DRAW_BUF_LINES 24
 #define DRAW_BUF_PIXELS (DISPLAY_H_RES * DRAW_BUF_LINES)
 #define DRAW_BUF_BYTES  (DRAW_BUF_PIXELS * 2) /* RGB565 */
 
@@ -37,17 +48,27 @@ static void lcd_cs(int level)
     gpio_set_level(PIN_LCD_CS, level);
 }
 
+static void panel_take(void)
+{
+    if (s_panel_lock) xSemaphoreTake(s_panel_lock, portMAX_DELAY);
+}
+
+static void panel_give(void)
+{
+    if (s_panel_lock) xSemaphoreGive(s_panel_lock);
+}
+
 static void lcd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
 {
     spi_transaction_t t = {
         .length = 8,
         .tx_buffer = &cmd,
     };
+    panel_take();
     lcd_cs(0);
     gpio_set_level(PIN_LCD_DC, 0);
     ESP_ERROR_CHECK(spi_device_polling_transmit(s_spi, &t));
     if (len) {
-        lcd_cs(0);
         gpio_set_level(PIN_LCD_DC, 1);
         spi_transaction_t td = {
             .length = len * 8,
@@ -56,6 +77,7 @@ static void lcd_cmd(uint8_t cmd, const uint8_t *data, size_t len)
         ESP_ERROR_CHECK(spi_device_polling_transmit(s_spi, &td));
     }
     lcd_cs(1);
+    panel_give();
 }
 
 static void lcd_cmd1(uint8_t cmd, uint8_t value)
@@ -167,6 +189,21 @@ static inline void swap_rgb565(void *buf, size_t pixels)
     }
 }
 
+/* Runs when a transaction of this device finishes. Command transactions carry
+ * no user pointer and are ignored here (they manage their own CS); the pixel
+ * transfers are marked, and on those: release the panel and tell LVGL the
+ * buffer is free again so the next strip can be rendered while this one is
+ * still on the wire. */
+static void IRAM_ATTR lcd_spi_post(spi_transaction_t *t)
+{
+    if (!t->user) return;
+    lcd_cs(1);
+    if (s_disp) lv_display_flush_ready(s_disp);
+    BaseType_t woken = pdFALSE;
+    if (s_panel_lock) xSemaphoreGiveFromISR(s_panel_lock, &woken);
+    if (woken == pdTRUE) portYIELD_FROM_ISR();
+}
+
 void display_flush_area(int x1, int y1, int x2, int y2, const void *pixels)
 {
     if (!s_spi) return;
@@ -175,22 +212,32 @@ void display_flush_area(int x1, int y1, int x2, int y2, const void *pixels)
     const size_t px = (size_t)w * (size_t)h;
     swap_rgb565((void *)pixels, px);
     lcd_set_window(x1, y1, x2, y2);
-    spi_transaction_t t = {
-        .length = px * 16,
-        .tx_buffer = pixels,
-    };
+
+    /* Queue the pixels instead of polling them out: the caller can render the
+     * next strip while this one is on the wire (about 1.2 ms per strip). */
+    spi_transaction_t *t = &s_flush_txn[s_flush_idx];
+    s_flush_idx ^= 1;
+    memset(t, 0, sizeof(*t));
+    t->length = px * 16;
+    t->tx_buffer = pixels;
+    t->user = (void *)1;
+    panel_take();
     lcd_cs(0);
     gpio_set_level(PIN_LCD_DC, 1);
-    ESP_ERROR_CHECK(spi_device_transmit(s_spi, &t));
-    lcd_cs(1);
+    const esp_err_t err = spi_device_queue_trans(s_spi, t, portMAX_DELAY);
+    if (err != ESP_OK) {
+        lcd_cs(1);
+        panel_give();
+        lv_display_flush_ready(s_disp);
+    }
 }
 
 /* ---------------- LVGL glue ---------------- */
 
 static void lv_flush_cb(lv_display_t *disp, const lv_area_t *area, uint8_t *px_map)
 {
+    (void)disp; /* completion is signalled from the DMA callback */
     display_flush_area(area->x1, area->y1, area->x2, area->y2, px_map);
-    lv_display_flush_ready(disp);
 }
 
 static void backlight_init(void)
@@ -271,8 +318,13 @@ esp_err_t display_init(void)
         .mode = 0,
         .spics_io_num = -1,
         .queue_size = 4,
+        .post_cb = lcd_spi_post,
     };
     ESP_RETURN_ON_ERROR(spi_bus_add_device(LCD_SPI_HOST, &dev, &s_spi), TAG, "spi device");
+
+    s_panel_lock = xSemaphoreCreateBinary();
+    if (!s_panel_lock) return ESP_ERR_NO_MEM;
+    xSemaphoreGive(s_panel_lock);
 
     lcd_reset();
     lcd_init_regs();

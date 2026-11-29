@@ -156,6 +156,18 @@ void provision_rescan(void)
     start_scan();
 }
 
+void provision_portal_open(void)
+{
+    lock();
+    s_online_since = now_ms();
+    s_retry_ok = false;
+    set_error("");
+    set_phase(PROV_ONLINE);
+    unlock();
+    /* the address page points the phone at 192.168.4.1 while this is up */
+    wifi_manager_start_ap();
+}
+
 bool provision_select(int index)
 {
     lock();
@@ -268,7 +280,7 @@ void provision_tick(void)
         fill_url();
         if (link == WIFI_LINK_CONNECTED) {
             s_online_since = now;
-        } else if (now - s_online_since > ONLINE_GRACE_MS) {
+        } else if (!wifi_manager_ap_active() && now - s_online_since > ONLINE_GRACE_MS) {
             set_error("Wi-Fi 已断开");
             set_phase(PROV_FAILED);
         }

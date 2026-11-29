@@ -60,6 +60,13 @@ lv_obj_t *ui_page_create(lv_obj_t *parent);
 /** Simple label helper. */
 lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, const char *text);
 
+/**
+ * lv_label_set_text that leaves the label alone when the text is unchanged.
+ * The pages are polled four times a second and must not invalidate themselves
+ * (and the display) for values that did not move.
+ */
+void ui_label_set(lv_obj_t *label, const char *text);
+
 /** Tinted A8 icon. */
 lv_obj_t *ui_image(lv_obj_t *parent, const void *src, int32_t size, lv_color_t color, lv_opa_t opa);
 

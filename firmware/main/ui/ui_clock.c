@@ -16,8 +16,16 @@ static lv_obj_t *s_date;
 static lv_obj_t *s_wifi;
 static lv_obj_t *s_link_dot;
 static lv_obj_t *s_batt_icon;
-static lv_obj_t *s_batt;
 static lv_obj_t *s_arc_a;
+
+/* what the page already shows: the timer runs four times a second and must not
+ * re-invalidate widgets whose value did not move */
+static const void *s_wifi_src;
+static const void *s_chip_src;
+static int s_wifi_state = -1;
+static int s_sec_shown = -1;
+static int s_batt_state = -2; /* -2 = not drawn yet, -1 unknown, 0 ok, 1 low */
+static int s_chip_day_shown = -1;
 
 lv_obj_t *ui_clock_create(lv_obj_t *parent)
 {
@@ -41,8 +49,8 @@ lv_obj_t *ui_clock_create(lv_obj_t *parent)
     lv_obj_align(row, LV_ALIGN_CENTER, 0, 56);
     s_wifi = ui_image(row, &ic_wifi, 18, COL_TEXT_2, LV_OPA_COVER);
     s_link_dot = ui_ring_dot(row, 8, COL_OK);
+    /* no percentage next to it: the icon alone carries the state */
     s_batt_icon = ui_image(row, &ic_battery, 22, COL_TEXT_2, LV_OPA_COVER);
-    s_batt = ui_label(row, F_D12, COL_TEXT_2, "--");
     return s_page;
 }
 
@@ -50,48 +58,58 @@ void ui_clock_update(const app_state_t *st)
 {
     char buf[96];
     timekeeper_hm(buf, sizeof(buf));
-    lv_label_set_text(s_time, buf);
+    ui_label_set(s_time, buf);
     timekeeper_date(buf, sizeof(buf));
-    lv_label_set_text(s_date, buf);
+    ui_label_set(s_date, buf);
 
     if (st->wx_ok) {
-        lv_obj_set_style_image_recolor(s_chip_icon, st->is_day ? COL_AMBER : COL_CYAN, 0);
-        lv_image_set_src(s_chip_icon, ui_weather_icon_small(st->code, st->is_day));
+        if ((int)st->is_day != s_chip_day_shown) {
+            s_chip_day_shown = st->is_day;
+            lv_obj_set_style_image_recolor(s_chip_icon, st->is_day ? COL_AMBER : COL_CYAN, 0);
+        }
+        const void *chip_src = ui_weather_icon_small(st->code, st->is_day);
+        if (chip_src != s_chip_src) {
+            s_chip_src = chip_src;
+            lv_image_set_src(s_chip_icon, chip_src);
+        }
         snprintf(buf, sizeof(buf), "%.0f°", st->temp);
-        lv_label_set_text(s_chip_temp, buf);
+        ui_label_set(s_chip_temp, buf);
     } else {
-        lv_label_set_text(s_chip_temp, "--°");
+        ui_label_set(s_chip_temp, "--°");
     }
 
     struct tm tm;
     int sec = 0;
     if (timekeeper_local(&tm)) sec = tm.tm_sec;
-    const int deg = sec * 6;
-
-    ui_ring_arc_set(s_arc_a, 0, deg);
-
-    if (st->ws_connected) {
-        lv_image_set_src(s_wifi, ui_wifi_icon(st->rssi));
-        lv_obj_set_style_image_recolor(s_wifi, COL_ACCENT, 0);
-        lv_obj_set_style_bg_color(s_link_dot, COL_OK, 0);
-    } else if (st->wifi_connected) {
-        lv_image_set_src(s_wifi, ui_wifi_icon(st->rssi));
-        lv_obj_set_style_image_recolor(s_wifi, COL_TEXT_2, 0);
-        lv_obj_set_style_bg_color(s_link_dot, COL_WARN, 0);
-    } else {
-        lv_image_set_src(s_wifi, &ic_wifi_off);
-        lv_obj_set_style_image_recolor(s_wifi, COL_TEXT_3, 0);
-        lv_obj_set_style_bg_color(s_link_dot, COL_DANGER, 0);
+    if (sec != s_sec_shown) {
+        s_sec_shown = sec;
+        const int deg = sec * 6;
+        if (deg == 0) {
+            /* a zero-length rounded arc would leave a dot at 12 o'clock */
+            lv_obj_add_flag(s_arc_a, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_remove_flag(s_arc_a, LV_OBJ_FLAG_HIDDEN);
+            ui_ring_arc_set(s_arc_a, 0, deg);
+        }
     }
 
-    if (st->batt_percent >= 0) {
-        const bool low = st->batt_percent <= 20;
-        lv_image_set_src(s_batt_icon, low ? &ic_battery_low : &ic_battery);
-        lv_obj_set_style_image_recolor(s_batt_icon, low ? COL_DANGER : COL_TEXT_2, 0);
-        lv_obj_set_style_text_color(s_batt, low ? COL_DANGER : COL_TEXT_2, 0);
-        snprintf(buf, sizeof(buf), "%d", st->batt_percent);
-        lv_label_set_text(s_batt, buf);
-    } else {
-        lv_label_set_text(s_batt, "--");
+    const int wifi_state = st->ws_connected ? 0 : (st->wifi_connected ? 1 : 2);
+    const void *wifi_src = (st->ws_connected || st->wifi_connected) ? ui_wifi_icon(st->rssi) : &ic_wifi_off;
+    if (wifi_state != s_wifi_state || wifi_src != s_wifi_src) {
+        s_wifi_state = wifi_state;
+        s_wifi_src = wifi_src;
+        lv_image_set_src(s_wifi, wifi_src);
+        const lv_color_t icon = wifi_state == 0 ? COL_ACCENT : (wifi_state == 1 ? COL_TEXT_2 : COL_TEXT_3);
+        const lv_color_t dot = wifi_state == 0 ? COL_OK : (wifi_state == 1 ? COL_WARN : COL_DANGER);
+        lv_obj_set_style_image_recolor(s_wifi, icon, 0);
+        lv_obj_set_style_bg_color(s_link_dot, dot, 0);
+    }
+
+    const int batt_state = st->batt_percent < 0 ? -1 : (st->batt_percent <= 20 ? 1 : 0);
+    if (batt_state != s_batt_state) {
+        s_batt_state = batt_state;
+        lv_image_set_src(s_batt_icon, batt_state == 1 ? &ic_battery_low : &ic_battery);
+        const lv_color_t color = batt_state == 1 ? COL_DANGER : (batt_state == 0 ? COL_TEXT_2 : COL_TEXT_3);
+        lv_obj_set_style_image_recolor(s_batt_icon, color, 0);
     }
 }

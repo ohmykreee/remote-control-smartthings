@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "timekeeper.h"
 #include "ui_icons.h"
 #include "ui_ring.h"
 #include "ui_theme.h"
@@ -16,7 +15,92 @@ static lv_obj_t *s_temp;
 static lv_obj_t *s_hum;
 static lv_obj_t *s_high;
 static lv_obj_t *s_low;
-static ui_ring_gradient_t s_daylight;
+static lv_obj_t *s_temp_arc;
+static lv_obj_t *s_hum_arc;
+
+/* the two half rings leave the top / bottom of the circle to the page, the way
+ * the performance quadrants leave their four cardinal gaps */
+#define RING_HALF_SPAN 160
+#define TEMP_START_DEG 190 /* 10 deg above 9 o'clock, clockwise over the top */
+#define HUM_START_DEG 170  /* 10 deg below 9 o'clock, counter-clockwise under */
+
+/* what the arcs currently show, so a poll that changes nothing costs nothing */
+static lv_color_t s_temp_colour;
+static lv_color_t s_hum_colour;
+static int s_temp_span = -1;
+static int s_hum_span = -1;
+
+/* ---- value colour ramps: the ring itself is a scale, so it needs no theme ---- */
+
+typedef struct {
+    float at;
+    uint32_t rgb;
+} colour_stop_t;
+
+static lv_color_t ramp(const colour_stop_t *stops, int count, float value)
+{
+    if (value <= stops[0].at) return lv_color_hex(stops[0].rgb);
+    for (int i = 1; i < count; i++) {
+        if (value <= stops[i].at) {
+            const float span = stops[i].at - stops[i - 1].at;
+            const float t = span > 0 ? (value - stops[i - 1].at) / span : 1.0f;
+            return lv_color_mix(lv_color_hex(stops[i].rgb), lv_color_hex(stops[i - 1].rgb), (uint8_t)(t * 255.0f));
+        }
+    }
+    return lv_color_hex(stops[count - 1].rgb);
+}
+
+#define TEMP_SCALE_MIN (-10.0f)
+#define TEMP_SCALE_MAX 40.0f
+
+static const colour_stop_t kTempStops[] = {
+    {-10, 0x4C8DFF}, /* deep cold */
+    {0, 0x38BDF8},
+    {8, 0x2DD4BF},
+    {16, 0x34D399},  /* comfortable */
+    {22, 0xFBBF24},
+    {30, 0xFB923C},
+    {38, 0xEF4444}, /* hot */
+};
+
+static const colour_stop_t kHumStops[] = {
+    {0, 0xF59E0B}, /* dry */
+    {30, 0x34D399},
+    {55, 0x22D3EE},
+    {80, 0x38BDF8},
+    {100, 0x6366F1}, /* soaked */
+};
+
+static lv_color_t temp_colour(float value)
+{
+    return ramp(kTempStops, (int)(sizeof(kTempStops) / sizeof(kTempStops[0])), value);
+}
+
+static lv_color_t hum_colour(float value)
+{
+    return ramp(kHumStops, (int)(sizeof(kHumStops) / sizeof(kHumStops[0])), value);
+}
+
+/** Fraction of the free half circle: 0..RING_HALF_SPAN degrees. */
+static int half_span(float value, float low, float high)
+{
+    float p = (value - low) / (high - low);
+    if (p < 0) p = 0;
+    if (p > 1) p = 1;
+    return (int)(p * (float)RING_HALF_SPAN + 0.5f);
+}
+
+/** One solid arc, hidden while it has no length (a rounded cap would show). */
+static void ring_apply(lv_obj_t *arc, int start_deg, int span_deg, lv_color_t colour)
+{
+    if (span_deg <= 0) {
+        lv_obj_add_flag(arc, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_remove_flag(arc, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_set_style_arc_color(arc, colour, LV_PART_INDICATOR);
+    ui_ring_arc_set(arc, start_deg, start_deg + span_deg);
+}
 
 const char *ui_weather_text(int code)
 {
@@ -143,7 +227,16 @@ lv_obj_t *ui_weather_create(lv_obj_t *parent)
 {
     s_page = ui_page_create(parent);
 
-    ui_ring_gradient_create(&s_daylight, s_page, 20, COL_AMBER, COL_ORANGE, 0);
+    /* Two solid half-circle gauges: temperature runs clockwise over the top
+     * from 9 o'clock, humidity counter-clockwise under the bottom. Each one
+     * keeps a 10 degree gap from the 3 / 9 o'clock line, so the halves stay
+     * visibly apart like the performance quadrants. */
+    s_temp_arc = ui_ring_arc(s_page, UI_RING_RADIUS, UI_RING_WIDTH, COL_AMBER, 255);
+    s_hum_arc = ui_ring_arc(s_page, UI_RING_RADIUS, UI_RING_WIDTH, COL_CYAN, 255);
+    ui_ring_arc_set(s_temp_arc, 0, 0);
+    ui_ring_arc_set(s_hum_arc, 0, 0);
+    lv_obj_add_flag(s_temp_arc, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_hum_arc, LV_OBJ_FLAG_HIDDEN);
 
     s_city = ui_label(s_page, F_CJK15, COL_TEXT, "天气");
     lv_obj_align(s_city, LV_ALIGN_CENTER, 0, -76);
@@ -171,53 +264,54 @@ lv_obj_t *ui_weather_create(lv_obj_t *parent)
     return s_page;
 }
 
-static int hm_to_min(const char *text)
-{
-    int h = 0, m = 0;
-    if (!text || sscanf(text, "%d:%d", &h, &m) != 2) return -1;
-    return h * 60 + m;
-}
-
 void ui_weather_update(const app_state_t *st)
 {
     char buf[96];
     if (!st->wx_ok) {
-        lv_label_set_text(s_city, "天气");
-        lv_label_set_text(s_temp, "--°");
-        lv_label_set_text(s_hum, "--");
-        lv_label_set_text(s_high, "--");
-        lv_label_set_text(s_low, "--");
-        ui_ring_gradient_set(&s_daylight, 180, 180);
+        ui_label_set(s_city, "天气");
+        ui_label_set(s_temp, "--°");
+        ui_label_set(s_hum, "--");
+        ui_label_set(s_high, "--");
+        ui_label_set(s_low, "--");
+        lv_obj_add_flag(s_temp_arc, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_add_flag(s_hum_arc, LV_OBJ_FLAG_HIDDEN);
+        s_temp_span = -1;
+        s_hum_span = -1;
         return;
     }
 
     ui_ellipsize(buf, sizeof(buf), st->city[0] ? st->city : "位置", F_CJK15, 150);
-    lv_label_set_text(s_city, buf);
+    ui_label_set(s_city, buf);
 
     lv_image_set_src(s_icon, ui_weather_icon(st->code, st->is_day));
     lv_obj_set_style_image_recolor(s_icon, st->is_day ? COL_AMBER : COL_CYAN, 0);
 
     snprintf(buf, sizeof(buf), "%.0f°", st->temp);
-    lv_label_set_text(s_temp, buf);
+    ui_label_set(s_temp, buf);
     snprintf(buf, sizeof(buf), "%.0f%%", st->humidity);
-    lv_label_set_text(s_hum, buf);
+    ui_label_set(s_hum, buf);
     snprintf(buf, sizeof(buf), "%.0f°", st->high);
-    lv_label_set_text(s_high, buf);
+    ui_label_set(s_high, buf);
     snprintf(buf, sizeof(buf), "%.0f°", st->low);
-    lv_label_set_text(s_low, buf);
+    ui_label_set(s_low, buf);
 
-    const int rise = hm_to_min(st->sunrise);
-    const int set = hm_to_min(st->sunset);
-    int now_min = -1;
-    struct tm tm;
-    if (timekeeper_local(&tm)) now_min = tm.tm_hour * 60 + tm.tm_min;
-
-    int end = 180;
-    if (rise >= 0 && set > rise && now_min >= 0) {
-        float p = (float)(now_min - rise) / (float)(set - rise);
-        if (p < 0) p = 0;
-        if (p > 1) p = 1;
-        end = 180 + (int)(180.0f * p);
+    /* upper half: temperature, coloured by the value itself (cold blue to hot
+     * red), filled clockwise from the left */
+    const int tspan = half_span(st->temp, TEMP_SCALE_MIN, TEMP_SCALE_MAX);
+    const lv_color_t tcol = temp_colour(st->temp);
+    if (tspan != s_temp_span || !lv_color_eq(tcol, s_temp_colour)) {
+        s_temp_span = tspan;
+        s_temp_colour = tcol;
+        ring_apply(s_temp_arc, TEMP_START_DEG, tspan, tcol);
     }
-    ui_ring_gradient_set(&s_daylight, 180, end);
+
+    /* lower half: humidity, coloured by the value (dry amber to soaked indigo),
+     * filled counter-clockwise from the left */
+    const int hspan = half_span(st->humidity, 0.0f, 100.0f);
+    const lv_color_t hcol = hum_colour(st->humidity);
+    if (hspan != s_hum_span || !lv_color_eq(hcol, s_hum_colour)) {
+        s_hum_span = hspan;
+        s_hum_colour = hcol;
+        ring_apply(s_hum_arc, HUM_START_DEG - hspan, hspan, hcol);
+    }
 }

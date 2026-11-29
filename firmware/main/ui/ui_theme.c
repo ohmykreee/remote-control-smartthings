@@ -154,6 +154,14 @@ lv_obj_t *ui_label(lv_obj_t *parent, const lv_font_t *font, lv_color_t color, co
     return label;
 }
 
+void ui_label_set(lv_obj_t *label, const char *text)
+{
+    if (!label) return;
+    const char *shown = lv_label_get_text(label);
+    if (shown && text && strcmp(shown, text) == 0) return;
+    lv_label_set_text(label, text ? text : "");
+}
+
 lv_obj_t *ui_image(lv_obj_t *parent, const void *src, int32_t size, lv_color_t color, lv_opa_t opa)
 {
     (void)size;

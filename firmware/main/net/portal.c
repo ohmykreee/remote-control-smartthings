@@ -21,6 +21,7 @@
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "imu.h"
 #include "portal_page.h"
 #include "touch.h"
 #include "util.h"
@@ -58,6 +59,9 @@ static void apply_live(void)
     display_set_brightness(cfg->brightness);
     display_set_rotation(cfg->rotation);
     touch_set_rotation(cfg->rotation);
+    /* the page's auto-rotate switch has to reach the IMU task too, otherwise
+     * it only takes effect after a reboot */
+    imu_set_auto_rotate(cfg->auto_rotate != 0);
     app_state_lock();
     app_state_mut()->brightness = cfg->brightness;
     app_state_mut()->auto_rotate = cfg->auto_rotate;

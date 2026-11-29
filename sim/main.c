@@ -15,9 +15,11 @@
 #include "lvgl.h"
 #include "provision.h"
 #include "ui.h"
+#include "ui_shade.h"
 #include "ui_theme.h"
 
 extern app_state_t g_fake;
+void sim_set_ap(bool on);
 void sim_set_phase(int phase);
 
 static lv_color_t g_buf[240 * 240];
@@ -167,6 +169,34 @@ int main(void)
         render(path);
     }
 
+    /* idle fish: no outer ring at all, only the status row */
+    g_fake.session_count = 1;
+    g_fake.session_running = 0;
+    g_fake.session_pending = 0;
+    g_fake.session_error = 0;
+    ui_fish_update(&g_fake);
+    ui_select_page(3);
+    render("sim/out/fish-idle.ppm");
+    fill_fake();
+    ui_fish_update(&g_fake);
+
+    /* the pull-down shade: brightness panel, QR panel, QR panel with its own AP */
+    ui_select_page(0);
+    ui_shade_show(0);
+    pump(400);
+    render("sim/out/shade-bright.ppm");
+
+    ui_shade_show(1);
+    pump(400);
+    render("sim/out/shade-qr.ppm");
+
+    sim_set_ap(true);
+    pump(400);
+    render("sim/out/shade-ap.ppm");
+    ui_shade_close();
+    pump(400);
+    sim_set_ap(false);
+
     /* the setup flow, one frame per phase */
     sim_set_phase(PROV_LIST);
     ui_show_setup();
@@ -190,6 +220,12 @@ int main(void)
     sim_set_phase(PROV_ONLINE);
     pump(400);
     render("sim/out/wifi-online.ppm");
+
+    /* same screen once the hotspot is on: the QR flips to 192.168.4.1 */
+    sim_set_ap(true);
+    pump(400);
+    render("sim/out/wifi-ap.ppm");
+    sim_set_ap(false);
 
     ui_show_main();
     return 0;

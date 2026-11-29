@@ -1,0 +1,50 @@
+# Shared quality gate. Everything runs on Ubuntu, independently of the
+# ESP32-S3 build:
+#   * the shared UI sources are compiled for the host (zig cc, no SDL)
+#   * every page is rendered through the head-less LVGL preview
+#   * the rendered PPM frames are validated so a blank screen fails the gate
+#
+# The firmware job in build.yml calls this workflow first; a failure here stops
+# the build before any artifact is produced.
+name: Checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: checks (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.1
+
+      # sim/build.sh compiles LVGL plus the five page modules with zig's clang;
+      # the same sources are used by the firmware, so this is a real compile
+      # check of the UI layer, not a mock.
+      - name: Build host preview
+        run: bash sim/build.sh
+
+      - name: Render every page
+        run: ./sim/out/preview.exe
+
+      - name: Validate frames
+        run: python3 sim/check_frames.py
+
+      - name: Upload preview frames
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-preview
+          path: sim/out/*.ppm
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

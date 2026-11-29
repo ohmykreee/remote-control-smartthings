@@ -1,0 +1,74 @@
+# Build the ESP32-S3 firmware.
+#
+# Checks are the shared Ubuntu gate (host-compiled UI + rendered pages).
+# The firmware only builds for pushes to main and manual dispatches; pull
+# requests stop after the gate. The flash images are uploaded as artifacts
+# only — there is intentionally no release publication workflow yet.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks
+    uses: ./.github/workflows/checks.yml
+
+  firmware:
+    name: firmware (esp32s3)
+    if: github.event_name != 'pull_request'
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Pinned to the same ESP-IDF release the local toolchain installs.
+      - name: Build with ESP-IDF
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.1
+          target: esp32s3
+          path: firmware
+          command: idf.py build
+
+      - name: Verify image
+        run: |
+          set -e
+          bin=firmware/build/rc_companion.bin
+          test -f "$bin"
+          size=$(stat -c%s "$bin")
+          test "$size" -lt 6291456   # 6 MB factory partition
+          ls -lh "$bin" firmware/build/bootloader/bootloader.bin \
+                 firmware/build/partition_table/partition-table.bin
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rc-companion-esp32s3
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: |
+            firmware/build/rc_companion.bin
+            firmware/build/rc_companion.elf
+            firmware/build/rc_companion.map
+            firmware/build/bootloader/bootloader.bin
+            firmware/build/partition_table/partition-table.bin
+            firmware/build/ota_data_initial.bin
+            firmware/build/flash_args
+            firmware/build/project_description.json

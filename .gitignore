@@ -1,0 +1,40 @@
+# --- local toolchain / SDK downloads (installed by install_idf.bat, never committed) ---
+tools/esp-idf-v5.5.1/
+tools/esp-idf-v5.5.1.zip
+tools/lvgl-9.4.0/
+tools/lvgl-9.4.0.zip
+tools/espressif/
+tools/ccache/
+tools/node_modules/
+tools/package.json
+tools/package-lock.json
+tools/*.ttf
+tools/*.zip
+tools/NotoSansSC*.zip
+
+# --- unused upstream assets inside the vendored LVGL tree (keeps the repo slim) ---
+firmware/components/lvgl/env_support/cmsis-pack/
+firmware/components/lvgl/src/font/lv_font_source_han_sans_sc_14_cjk.c
+firmware/components/lvgl/src/font/lv_font_source_han_sans_sc_16_cjk.c
+firmware/components/lvgl/src/libs/gltf/gltf_view/assets/
+
+# --- ESP-IDF build outputs ---
+firmware/build/
+firmware/sdkconfig
+firmware/sdkconfig.old
+firmware/managed_components/
+firmware/dependencies.lock
+
+# --- host preview / scratch (contains serial logs, local credentials) ---
+.work/
+sim/out/
+
+# --- editors / OS ---
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# --- logs ---
+*.log
